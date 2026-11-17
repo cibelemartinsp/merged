@@ -52,7 +52,7 @@ def draw_significance_brackets(ax, comparisons, bar_x, bar_top, step = 7, fontsi
 #%% choose populations
 
 summary_paths, folders, colors= get_working_data_defaults(experimenters = ['Cibele'],
-                                                        folders_surnames = ['GCaMP8m', 'GCaMP8s'], 
+                                                        folders_surnames = ['SST_GluN1_KO_P15', 'SST_GluN1_KO_P20', 'SST_GluN1_KO_P24', 'SST_GluN1_KO'], 
                                                         color_with_grey=True)
 
 
@@ -453,7 +453,7 @@ from matplotlib.colors import to_rgb
 import matplotlib.transforms as transforms
 import itertools
 
-osi_type = 'gOSI'     # 'gOSI' or 'OSI' (= (pref-orth)/(pref+orth), the selectivity index)
+osi_type = 'OSI'     # 'gOSI' or 'OSI' (= (pref-orth)/(pref+orth), the selectivity index)
 mean_by = 'sessions'  # 'sessions' (one mean value per session) or 'cells'
 clip_negative = True
 group_labels = None   # e.g. ['SST-cre', 'PV-cre', 'C57Bl/6\nPyramidal'], None -> from the folder names
@@ -526,23 +526,40 @@ print("\nDataset info (%s):" % mean_by)
 for label, v in zip(labels, values) :
     print("  %s: N = %i %s, %s = %.2f +/- %.2f (mean +/- sem)" % (label, len(v), mean_by, osi_type, np.mean(v), sem(v)))
 
-H, p = kruskal(*values)
-print("\nKruskal-Wallis H-test (Global): H = %.4f, p = %.4g" % (H, p))
-
+# values[g*len(keys) + k] = group g at contrast k
+# only pairs that differ by one factor: never one group at one contrast vs another group at the other contrast
 sig_pairs = []
-if p < 0.05 :
-    print("\nPost-hoc Pairwise Comparisons (Mann-Whitney U, Bonferroni Corrected):")
-    # only pairs that differ by one factor : same group at both contrasts, or same contrast in two groups
-    pairs = [(i, j) for i, j in itertools.combinations(range(len(values)), 2)
-                if (i // len(keys) == j // len(keys)) or (i % len(keys) == j % len(keys))]
+
+# 1) between groups, at each contrast: Kruskal-Wallis, then Mann-Whitney U (Bonferroni within the contrast)
+for k, key in enumerate(keys) :
+    print("\n--- %s : between groups ---" % key.replace('_', ''))
+    idx = [g*len(keys) + k for g in range(len(folders))]
+    if len(idx) < 2 :
+        print("  only one group: no comparison")
+        continue
+    if len(idx) > 2 :
+        H, p = kruskal(*[values[i] for i in idx])
+        print("  Kruskal-Wallis H-test: H = %.4f, p = %.4g" % (H, p))
+        if p >= 0.05 :
+            print("  Result is not significant. No post-hoc tests performed.")
+            continue
+    pairs = list(itertools.combinations(idx, 2))
     for i, j in pairs :
         _, p_raw = mannwhitneyu(values[i], values[j], alternative = "two-sided")
         p_adjusted = min(p_raw * len(pairs), 1.0)
-        print("  %s vs %s: p = %.4g [%s]" % (labels[i], labels[j], p_adjusted, "*" if p_adjusted < 0.05 else "NS"))
+        print("  %s vs %s: Mann-Whitney p = %.4g (Bonferroni) [%s]" % (labels[i], labels[j], p_adjusted, p_to_stars(p_adjusted)))
         if p_adjusted < 0.05 :
             sig_pairs.append((i, j))
-else :
-    print("\nResult is not significant. No post-hoc tests performed.")
+
+# 2) within each group, contrast 1.0 vs 0.5: Mann-Whitney U (Bonferroni over the groups)
+print("\n--- %s vs %s : within each group ---" % tuple(k.replace('_', '') for k in keys[:2]))
+for g in range(len(folders)) :
+    i, j = g*len(keys), g*len(keys) + 1
+    _, p_raw = mannwhitneyu(values[i], values[j], alternative = "two-sided")
+    p_adjusted = min(p_raw * len(folders), 1.0)
+    print("  %s: Mann-Whitney p = %.4g (Bonferroni) [%s]" % (group_labels[g].replace('\n', ' '), p_adjusted, p_to_stars(p_adjusted)))
+    if p_adjusted < 0.05 :
+        sig_pairs.append((i, j))
 
 print("="*70)
 
@@ -591,9 +608,9 @@ fig.savefig(os.path.expanduser('~/Desktop/Final-Figures-PhD/%s.svg' % osi_type),
 from create_summaries.gOSI import get_OSIs_or_gOSIs
 from scipy.stats import kruskal, mannwhitneyu
 from matplotlib.colors import to_rgb
-import itertools
+import itertools, re
 
-osi_type = 'gOSI'     # 'gOSI' or 'OSI' (= (pref-orth)/(pref+orth), the selectivity index)
+osi_type = 'OSI'     # 'gOSI' or 'OSI' (= (pref-orth)/(pref+orth), the selectivity index)
 mean_by = 'sessions'  # 'sessions' (one mean value per session) or 'cells'
 clip_negative = True
 ylabel = None        # None -> osi_type ('OSI' or 'gOSI'), or any text e.g. 'Select. Index'
@@ -602,6 +619,10 @@ ylabel = None        # None -> osi_type ('OSI' or 'gOSI'), or any text e.g. 'Sel
 panels = None
 compare = 'panel'     # stars for 'panel' (groups of a same set only, e.g. WT vs KO) or 'all' pairs of groups
 panel_gap = 0.6       # extra space between two sets of groups
+# group names under each row, in the order of folders, e.g. ['P15-19', 'P20-23', 'P24-27', '>P60'],
+# None -> only what differs between the groups (cell type, WT/KO, age ; adult = '>P60')
+xlabels = None
+xlabels_rotation = 40
 
 summary_filenames = get_summary_names(folders, summary_paths, summary_protocols = 'Tunings')
 keys = get_protocol_keys(summary_protocol = 'Tunings') # [contrast-1.0, contrast-0.5]
@@ -622,7 +643,7 @@ for panel in panels :
 
 # axes size in inches as in the OSIs and gOSIs cell above (0.29 in per violin step, 0.66 in high)
 x_range = max(x_positions.values()) + 1.2
-ax_width, ax_height, row_gap = 0.29*x_range, 0.66, 0.45
+ax_width, ax_height, row_gap = 0.29*x_range, 0.66, 0.9 # row gap: room for the group names under the top row
 left, right, bottom, top = 0.75, 0.1, 0.15, 0.25
 fig_width = left + ax_width + right
 fig_height = bottom + len(keys)*ax_height + (len(keys)-1)*row_gap + top
@@ -705,6 +726,21 @@ for ax, key in zip(axes, keys) :
     ax.annotate('Contrast %s' % key.split('-')[-1], (0, 0.5), xycoords = 'axes fraction',
                 xytext = (-42, 0), textcoords = 'offset points', rotation = 90, ha = 'center', va = 'center', fontsize = 10, fontweight = 'bold', family = 'Arial')
 print("="*70)
+
+# group names under each row, rotated
+if xlabels is None :
+    def label_parts(name) :
+        age = re.search(r'_P(\d+)-P(\d+)', name)
+        return [name.split('_')[0].replace('-cells', ''), 'KO' if 'KO' in name else 'WT',
+                'P%s-%s' % age.groups() if age is not None else '>P60']
+    parts = [label_parts(name) for name in group_names]
+    differ = [k for k in range(3) if len(set(p[k] for p in parts)) > 1] or [0]
+    xlabels = [' '.join(p[k] for k in differ) for p in parts]
+for ax in axes :
+    ax.set_xticks([x_positions[i] for i in order])
+    ax.set_xticklabels([xlabels[i] for i in order], rotation = xlabels_rotation, ha = 'right',
+                       rotation_mode = 'anchor', fontsize = 10, family = 'Arial', color = 'black')
+    ax.tick_params(axis = 'x', length = 0)
 
 fig.savefig(os.path.expanduser('~/Desktop/Final-Figures-PhD/%s_contrast-rows_%s.svg' % (osi_type, '_'.join(group_names))),
             bbox_inches = 'tight', facecolor = 'white')
@@ -804,10 +840,11 @@ for side in ['left', 'bottom'] :
     ax.spines[side].set_linewidth(1)
     ax.spines[side].set_position(('outward', 6))
 ax.tick_params(axis = 'both', colors = 'black', labelsize = 10)
-ax.legend(handles = [pt.plt.Rectangle((0, 0), 1, 1, color = 'black'),
-                     pt.plt.Rectangle((0, 0), 1, 1, color = 'lightgray')],
-          labels = [k.replace('_', '') for k in keys],
-          loc = 'upper left', bbox_to_anchor = (1.01, 1), frameon = False, fontsize = 8, labelcolor = 'black')
+# contrast written inside the bottom of each bar (e.g. 1.0 / 0.5), instead of a legend
+import matplotlib.transforms as transforms
+for (i, j), x in bar_x.items() :
+    ax.text(x, 0.03, keys[j].split('-')[-1], ha = 'center', va = 'bottom', fontsize = 9, color = 'black',
+            transform = transforms.blended_transform_factory(ax.transData, ax.transAxes))
 
 # ---------- statistics (on the % resp. per session) ----------
 from scipy.stats import kruskal, mannwhitneyu, wilcoxon
