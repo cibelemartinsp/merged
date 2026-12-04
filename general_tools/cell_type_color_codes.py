@@ -16,15 +16,16 @@ import physion.utils.plot_tools as pt
 
 
 
-data_from_list = ['Cibele']*16 + ['Taddy']*2 + ['Cibele']*2
+data_from_list = ['Cibele']*17 + ['Taddy']*2 + ['Cibele']*2
 
 # summaries of all groups (Cibele and Taddy) are in ~/CURATED/Cibele/summary
-base_path = [os.path.join(os.path.expanduser('~'), 'CURATED', 'Cibele')]*20
+base_path = [os.path.join(os.path.expanduser('~'), 'CURATED', 'Cibele')]*21
 
 # folder names = dataset names used in the summary filenames (e.g. Tunings_<folder>_contrast-1.0.npy)
 folders = [
     "SST-cells_WT_Adult_V1",
     "SST-cells_cond-GluN1-KO_Adult_V1",
+    "SST-cells_cond-GluN1-KO_Adult_injectionV1",
     "PV-cells_WT_Adult_V1",
     "PV-cells_cond-GluN1-KO_Adult_V1",
     "PYR-SynGCaMP_WT_Adult_V1",
@@ -48,6 +49,7 @@ folders = [
 folders_surnames = [
     "SST_WT",
     "SST_GluN1_KO",
+    "SST_GluN1_KO_injection",
     "PV_WT", 
     "PV_GluN1_KO",
     "PYR_WT",
@@ -63,7 +65,7 @@ folders_surnames = [
     "SST_GluN1_KO_P20",
     "SST_GluN1_KO_P24",
     "SST_WT",
-    "SST_GluN1_KO",
+    "SST_GluN1_KO_Taddy",
     "GCaMP8m",
     "GCaMP8s"
     ]
@@ -72,6 +74,7 @@ folders_surnames = [
 colors = [
     (*to_rgb('#12522eff'), 1),
     (*to_rgb('#5d1490ff'), 1),
+    (*to_rgb("#32134bff"), 1),
     (*to_rgb('#b30a7bff'), 1),
     (*to_rgb('#9e0004ff'), 1),
     (*to_rgb('#005d8aff'), 1),
@@ -113,8 +116,10 @@ def get_working_data_defaults(experimenters = ['Cibele'],
         folders_surnames = [folders_surnames]
 
     if len(experimenters) != len(folders_surnames) : 
-        print("experimenters and folders surnames length do not match \n assuming %s experimenter for all folders " % experimenters[0])
-        experimenters = [experimenters[0]] * len(folders_surnames)
+        print("experimenters and folders surnames length do not match \n assuming %s experimenter for the folders found for several experimenters " % experimenters[0])
+        # a surname found for one experimenter only (e.g. 'SST_GluN1_KO_Taddy') takes that experimenter
+        found = [working_data_defaults['experimenter'][working_data_defaults['folder_surname'] == s].values for s in folders_surnames]
+        experimenters = [f[0] if len(f) == 1 else experimenters[0] for f in found]
 
     #collecting relevant values
     summary_folder = []
@@ -168,6 +173,13 @@ def get_group_surname(dataset_name) :
     return '%s_%s%s%s' % (cell_type.group(1), genotype, age, protocol)
 
 
+def get_folder_surname(folder) :
+    """ surname of a folder as written in working_data_defaults (e.g. 'SST-cells_cond-GluN1-KO_Adult_injectionV1' -> 'SST_GluN1_KO_injection'),
+        else the group surname (see get_group_surname) """
+    cond = working_data_defaults['folder_name'] == folder
+    return working_data_defaults['folder_surname'][cond].values[0] if cond.any() else get_group_surname(folder)
+
+
 def get_color(dataset_names,
               experimenter = 'Cibele',
               alpha = 1,
@@ -181,6 +193,13 @@ def get_color(dataset_names,
 
     colors = []
     for dataset_name in dataset_names :
+        # a folder name in the dataset name gives its own color (e.g. the injectionV1 or _Taddy groups,
+        # that have the same surname as SST_GluN1_KO); the longest one, as 'SST-cells_WT_Adult_V1' is in '..._V1_Taddy'
+        in_name = [f for f in working_data_defaults['folder_name'] if f in dataset_name]
+        if len(in_name) > 0 :
+            cond = working_data_defaults['folder_name'] == max(in_name, key = len)
+            colors.append((*working_data_defaults['color'][cond].values[0][:3], alpha))
+            continue
         surname = get_group_surname(dataset_name)
         cond = (working_data_defaults['experimenter'] == experimenter) & \
                 (working_data_defaults['folder_surname'] == surname)

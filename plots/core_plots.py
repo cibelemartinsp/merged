@@ -19,13 +19,22 @@ for name in list(sys.modules):
             del sys.modules[name]
 
 import numpy as np
-import string
+import string, re, itertools
 alphabet_upper = list(string.ascii_uppercase)
 
 from general_tools.general_plot_tools import *
 from general_tools.cell_type_color_codes import *
 from create_summaries.gOSI import *
 from create_summaries.arousal import *
+from general_tools.group_comparisons import pairs_to_compare # which pairs of groups are compared in the statistics
+
+# Arial for all the text of the figures (ticks, labels, titles, legends, symbols such as Δ or °)
+import matplotlib
+matplotlib.rcParams['font.family'] = 'sans-serif'
+matplotlib.rcParams['font.sans-serif'] = ['Arial']
+matplotlib.rcParams['mathtext.fontset'] = 'custom'
+for math_font in ['rm', 'it', 'bf', 'sf'] :
+    matplotlib.rcParams['mathtext.%s' % math_font] = 'Arial' + {'rm': '', 'it': ':italic', 'bf': ':bold', 'sf': ''}[math_font]
 
 def p_to_stars(p) :
     return '***' if p < 0.001 else '**' if p < 0.01 else '*' if p < 0.05 else 'NS'
@@ -48,11 +57,12 @@ def draw_significance_brackets(ax, comparisons, bar_x, bar_top, step = 7, fontsi
                 color = 'black', fontsize = fontsize)
         drawn.append((x1, x2, y))
     return max([y for _, _, y in drawn], default = 0)
+
 #%% CORE PLOTS TEMPLATES : works also with populations comparaisons
 #%% choose populations
 
-summary_paths, folders, colors= get_working_data_defaults(experimenters = ['Cibele'],
-                                                        folders_surnames = ['SST_GluN1_KO_P15', 'SST_GluN1_KO_P20', 'SST_GluN1_KO_P24', 'SST_GluN1_KO'], 
+summary_paths, folders, colors= get_working_data_defaults(experimenters = ['Cibele', 'Cibele', 'Taddy', 'Cibele'],
+                                                        folders_surnames = ['SST_GluN1_KO', 'SST_GluN1_KO_injection', 'SST_GluN1_KO_Taddy', 'SST_WT'], 
                                                         color_with_grey=True)
 
 
@@ -62,8 +72,8 @@ if False:
 #%%%%%%%%%%%%%%%% FLUORESCENCE LEVELS %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 # sessions whose fluorescence is measured: the ones of the Tunings or of the Sensitivities summaries
-#F_summary_protocol = 'Tunings'
-F_summary_protocol = 'Sensitivities'
+F_summary_protocol = 'Tunings'
+#F_summary_protocol = 'Sensitivities'
 
 # bar = mean of all ROIs pooled ('ROIs') or mean of the session means ('sessions')
 # dots = one per session (mean of its ROIs), always drawn
@@ -72,10 +82,11 @@ F_average_by = 'sessions'
 F_value = 'F0'
 
 mosaic = "A"
-fig, ax_dict = create_figure(mosaic, figsize = (2*len(folders),5))
+fig, ax_dict = create_figure(mosaic, figsize = (0.8*len(folders) + 0.8, 3)) # same scale as the responsiveness bars, bars close together
 colors = reshape_colors_with(colors)
 ax = ax_dict['A']
 rng = np.random.default_rng(0) # same horizontal jitter of the dots at each run
+F_values, bar_x, bar_top = [], {}, {} # per group: plotted values (for the statistics), bar position and top (for the stars)
 for i, (folder, summary_path) in enumerate(zip(folders, summary_paths)) :
     dFoF_parameters = get_dFoF_params(folder, None)
     dFoF_parameters['with_correctedFluo_and_F0'] = True
@@ -84,32 +95,69 @@ for i, (folder, summary_path) in enumerate(zip(folders, summary_paths)) :
     session_means = np.array([np.mean(F) for F in Fval_sessions])
     Fval_ROIs = np.concatenate(Fval_sessions)
     values = Fval_ROIs if F_average_by == 'ROIs' else session_means
-    ax.bar(i, np.mean(values), width = 0.7, color = colors[i])
-    ax.errorbar(i, np.mean(values), yerr = stats.sem(values), fmt = '.', elinewidth = 1, capthick = 1, capsize = 5, color = 'black', zorder = 3)
-    dark_bar = np.mean(colors[i][:3]) < 0.5 # white text and grey dot edges on dark bars, black on light bars
-    ax.scatter(i + rng.uniform(-0.15, 0.15, len(session_means)), session_means, s = 14,
+    F_values.append(values)
+    bar_x[i], bar_top[i] = i, max(np.mean(values) + stats.sem(values), np.max(session_means)) # above the dots too
+    ax.bar(i, np.mean(values), width = 0.65, color = colors[i])
+    ax.errorbar(i, np.mean(values), yerr = stats.sem(values), fmt = '.', elinewidth = 1, capthick = 1, capsize = 4, color = 'black', zorder = 3)
+    dark_bar = np.mean(colors[i][:3]) < 0.5 # grey dot edges on dark bars, black on light bars
+    ax.scatter(i + rng.uniform(-0.15, 0.15, len(session_means)), session_means, s = 10,
                facecolor = 'white', edgecolor = 'grey' if dark_bar else 'black', lw = 0.8, zorder = 4)
     print('%s: %i sessions, %i ROIs, mean %s = %.1f (ROIs) / %.1f (sessions)' % (folder, len(session_means), len(Fval_ROIs), F_value, np.mean(Fval_ROIs), np.mean(session_means)))
-    ax.text(i, 0, '%i sessions\n%i ROIs\n' % (len(session_means), len(Fval_ROIs)), ha = 'center', va = 'bottom', fontsize = 9,
-            color = 'white' if dark_bar else 'black')
-# group names under the x axis, bold, in the group color (e.g. SST WT, PV KO, GCaMP8m)
+    # N's below the group name
+    ax.annotate('%i sess.\n%i ROIs' % (len(session_means), len(Fval_ROIs)), (i, 0), xycoords = ('data', 'axes fraction'),
+                xytext = (0, -30), textcoords = 'offset points', ha = 'center', va = 'top', fontsize = 7, color = 'black',
+                annotation_clip = False)
+# group names under the x axis, bold, in the group color (e.g. SST WT, PV KO, GCaMP8m, 'SST KO\ninjection')
 def F_group_label(folder) :
     surname = get_group_surname(folder)
-    return surname if surname.startswith('GCaMP') else '%s %s' % (surname.split('_')[0], 'KO' if 'KO' in surname else 'WT')
+    if surname.startswith('GCaMP') :
+        return surname
+    # what follows WT/KO in the surname of "choose populations" (e.g. 'injection', 'Taddy') on a second line
+    extra = re.split(r'_(?:WT|KO)(?:_|$)', get_folder_surname(folder), maxsplit = 1)[-1].replace('_', ' ')
+    return '%s %s' % (surname.split('_')[0], 'KO' if 'KO' in surname else 'WT') + ('\n' + extra if extra else '')
 ax.set_xticks(range(len(folders)))
 ax.set_xticklabels([F_group_label(f) for f in folders])
 ax.tick_params(axis = 'x', length = 0, pad = 6)
+ax.tick_params(axis = 'y', labelsize = 10)
 ax.spines['bottom'].set_position(('outward', 6))
-ax.set_xlim(-0.6, len(folders) - 0.4)
+ax.set_xlim(-0.5, len(folders) - 0.5)
 for tick_label, c in zip(ax.get_xticklabels(), colors) : # after set_xlim (it re-creates the labels)
-    tick_label.set(color = c, fontsize = 12, fontweight = 'bold', family = 'Arial')
-ax.set_ylabel('mean %s (bar: %s, dots: sessions)' % (F_value, F_average_by), fontsize = 11)
+    tick_label.set(color = c, fontsize = 11, fontweight = 'bold', family = 'Arial')
+ax.set_ylabel('%s (mean per %s)' % (F_value, F_average_by[:-1]), fontsize = 11) # dots: one per session
 ax.set_title('sessions of the %s summaries' % F_summary_protocol, fontsize = 10)
+
+# ---------- statistics (on the plotted values: one per session, or one per ROI with F_average_by = 'ROIs') ----------
+from scipy.stats import kruskal, mannwhitneyu
+print("\n" + "="*70)
+print("FLUORESCENCE LEVELS - %s, per %s" % (F_value, F_average_by[:-1]))
+print("="*70)
+comparisons = [] # significant differences, drawn as stars on the figure
+p = 0
+if len(F_values) > 2 :
+    H, p = kruskal(*F_values)
+    print("  Kruskal-Wallis H-test: H = %.4f, p = %.4g" % (H, p))
+if len(F_values) > 1 and p < 0.05 :
+    # Mann-Whitney U (Bonferroni), only the pairs that make sense (e.g. WT vs KO, SST WT vs PV WT), see pairs_to_compare
+    pairs = pairs_to_compare(folders)
+    for i1, i2 in pairs :
+        _, p_raw = mannwhitneyu(F_values[i1], F_values[i2], alternative = "two-sided")
+        p_adjusted = min(p_raw * len(pairs), 1.0)
+        print("  %s vs %s: Mann-Whitney p = %.4g (Bonferroni) [%s]" % (F_group_label(folders[i1]).replace('\n', ' '), F_group_label(folders[i2]).replace('\n', ' '),
+                                                                      p_adjusted, p_to_stars(p_adjusted)))
+        if p_adjusted < 0.05 :
+            comparisons.append((i1, i2, p_adjusted))
+elif len(F_values) > 1 :
+    print("  Result is not significant. No post-hoc tests performed.")
+print("="*70)
 
 ymin = 0
 ymax = 800
-ax_dict['A'].set_ylim([ymin, ymax])
+y_max = draw_significance_brackets(ax, comparisons, bar_x, bar_top, step = 0.05*ymax)
+ax_dict['A'].set_ylim([ymin, max(ymax, y_max + 0.05*ymax)])
 
+fig.savefig(os.path.expanduser('~/Desktop/Final-Figures-PhD/Fluorescence_%s_%s_per-%s_%s.svg' % (
+            F_value, F_summary_protocol, F_average_by[:-1], '_'.join(get_group_surname(f) for f in folders))),
+            bbox_inches = 'tight', facecolor = 'white')
 
 
 #%%%%%%%%%%%%%%%% TUNING CURVES  %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -446,14 +494,14 @@ fig.savefig(os.path.expanduser('~/Desktop/Final-Figures-PhD/%s_contrast-rows_%s.
 
 # one pair of violins per group (contrast 1.0 in the group color, contrast 0.5 in grey),
 # the group underlined with its number of animals below
-# + Kruskal-Wallis and post-hoc Mann-Whitney (Bonferroni) on the plotted values
+# + Kruskal-Wallis and post-hoc Mann-Whitney (Bonferroni) between groups, paired Wilcoxon between contrasts
 from create_summaries.gOSI import get_OSIs_or_gOSIs
-from scipy.stats import kruskal, mannwhitneyu
+from scipy.stats import kruskal, mannwhitneyu, wilcoxon
 from matplotlib.colors import to_rgb
 import matplotlib.transforms as transforms
 import itertools
 
-osi_type = 'OSI'     # 'gOSI' or 'OSI' (= (pref-orth)/(pref+orth), the selectivity index)
+osi_type = 'gOSI'     # 'gOSI' or 'OSI' (= (pref-orth)/(pref+orth), the selectivity index)
 mean_by = 'sessions'  # 'sessions' (one mean value per session) or 'cells'
 clip_negative = True
 group_labels = None   # e.g. ['SST-cre', 'PV-cre', 'C57Bl/6\nPyramidal'], None -> from the folder names
@@ -465,15 +513,17 @@ keys = get_protocol_keys(summary_protocol = 'Tunings') # [contrast-1.0, contrast
 group_colors = [c[0] if len(c) == 2 else c for c in colors] # group color, without the grey of the control cond
 if group_labels is None :
     # cell type on the first line, genotype on the second
-    group_labels = [get_group_surname(f).replace('_', '\n', 1).replace('_', ' ') for f in folders]
+    group_labels = [get_folder_surname(f).replace('_', '\n', 1).replace('_', ' ') for f in folders] # as in "choose populations"
 
 values, labels, n_animals = [], [], []
+datafiles = [] # session of each value (mean_by = 'sessions'), to pair the two contrasts
 for summary_filename in summary_filenames :
     for key in keys :
         Tunings = np.load(summary_filename + key + '.npy', allow_pickle = True)
         OSIs = get_OSIs_or_gOSIs(Tunings, osi_type = osi_type, clip_negative = clip_negative) # only significant ROIs
         if mean_by == 'sessions' :
             # sessions without responsive ROI are left out
+            datafiles.append([t['datafile'] for t, session_OSIs in zip(Tunings, OSIs) if len(session_OSIs) > 0])
             OSIs = [np.mean(session_OSIs) for session_OSIs in OSIs if len(session_OSIs) > 0]
         elif mean_by == 'cells' :
             OSIs = np.concatenate(OSIs)
@@ -543,7 +593,7 @@ for k, key in enumerate(keys) :
         if p >= 0.05 :
             print("  Result is not significant. No post-hoc tests performed.")
             continue
-    pairs = list(itertools.combinations(idx, 2))
+    pairs = [(g*len(keys) + k, h*len(keys) + k) for g, h in pairs_to_compare(folders)] # same contrast, see pairs_to_compare
     for i, j in pairs :
         _, p_raw = mannwhitneyu(values[i], values[j], alternative = "two-sided")
         p_adjusted = min(p_raw * len(pairs), 1.0)
@@ -551,13 +601,24 @@ for k, key in enumerate(keys) :
         if p_adjusted < 0.05 :
             sig_pairs.append((i, j))
 
-# 2) within each group, contrast 1.0 vs 0.5: Mann-Whitney U (Bonferroni over the groups)
-print("\n--- %s vs %s : within each group ---" % tuple(k.replace('_', '') for k in keys[:2]))
+# 2) within each group, contrast 1.0 vs 0.5 (Bonferroni over the groups):
+#    sessions -> Wilcoxon signed-rank, paired by session (same sessions at both contrasts)
+#    cells    -> Mann-Whitney U (the responsive cells differ between contrasts)
+print("\n--- %s vs %s : within each group (%s) ---" % (*[k.replace('_', '') for k in keys[:2]],
+      'Wilcoxon signed-rank, paired sessions' if mean_by == 'sessions' else 'Mann-Whitney U'))
 for g in range(len(folders)) :
     i, j = g*len(keys), g*len(keys) + 1
-    _, p_raw = mannwhitneyu(values[i], values[j], alternative = "two-sided")
+    if mean_by == 'sessions' :
+        common = [f for f in datafiles[i] if f in datafiles[j]]
+        v0 = np.array([values[i][datafiles[i].index(f)] for f in common])
+        v1 = np.array([values[j][datafiles[j].index(f)] for f in common])
+        W, p_raw = wilcoxon(v0, v1)
+        test = 'Wilcoxon W = %.1f, N = %i sessions,' % (W, len(common))
+    else :
+        _, p_raw = mannwhitneyu(values[i], values[j], alternative = "two-sided")
+        test = 'Mann-Whitney'
     p_adjusted = min(p_raw * len(folders), 1.0)
-    print("  %s: Mann-Whitney p = %.4g (Bonferroni) [%s]" % (group_labels[g].replace('\n', ' '), p_adjusted, p_to_stars(p_adjusted)))
+    print("  %s: %s p = %.4g (Bonferroni) [%s]" % (group_labels[g].replace('\n', ' '), test, p_adjusted, p_to_stars(p_adjusted)))
     if p_adjusted < 0.05 :
         sig_pairs.append((i, j))
 
@@ -617,7 +678,7 @@ ylabel = None        # None -> osi_type ('OSI' or 'gOSI'), or any text e.g. 'Sel
 # which groups go together: indices in folders (order of "choose populations"),
 # e.g. [[0, 1], [2, 3]] ; None -> one set per cell type (SST-cells, PV-cells, ...)
 panels = None
-compare = 'panel'     # stars for 'panel' (groups of a same set only, e.g. WT vs KO) or 'all' pairs of groups
+# compared pairs: WT vs KO of a cell type, WT vs WT of two cell types, a group at two ages (see pairs_to_compare)
 panel_gap = 0.6       # extra space between two sets of groups
 # group names under each row, in the order of folders, e.g. ['P15-19', 'P20-23', 'P24-27', '>P60'],
 # None -> only what differs between the groups (cell type, WT/KO, age ; adult = '>P60')
@@ -689,10 +750,7 @@ for ax, key in zip(axes, keys) :
     if len(order) > 2 :
         H, p = kruskal(*[values[i] for i in order])
         print("  Kruskal-Wallis H = %.4f, p = %.4g" % (H, p))
-    if compare == 'panel' :
-        pairs = [pair for panel in panels for pair in itertools.combinations(panel, 2)]
-    else :
-        pairs = list(itertools.combinations(order, 2))
+    pairs = pairs_to_compare(folders, order)
     sig_pairs = []
     for i, j in pairs :
         _, p_raw = mannwhitneyu(values[i], values[j], alternative = "two-sided")
@@ -739,7 +797,7 @@ if xlabels is None :
 for ax in axes :
     ax.set_xticks([x_positions[i] for i in order])
     ax.set_xticklabels([xlabels[i] for i in order], rotation = xlabels_rotation, ha = 'right',
-                       rotation_mode = 'anchor', fontsize = 10, family = 'Arial', color = 'black')
+                       rotation_mode = 'anchor', fontsize = label_font['size'], family = 'Arial', color = 'black')
     ax.tick_params(axis = 'x', length = 0)
 
 fig.savefig(os.path.expanduser('~/Desktop/Final-Figures-PhD/%s_contrast-rows_%s.svg' % (osi_type, '_'.join(group_names))),
@@ -866,7 +924,7 @@ for j, key in enumerate(keys) :
     print("  Kruskal-Wallis H-test: H = %.4f, p = %.4g" % (H, p))
     if p < 0.05 :
         print("  Post-hoc Pairwise Comparisons (Mann-Whitney U, Bonferroni Corrected):")
-        pairs = list(itertools.combinations(range(len(values)), 2))
+        pairs = pairs_to_compare(folders) # see pairs_to_compare
         for i1, i2 in pairs :
             _, p_raw = mannwhitneyu(values[i1], values[i2], alternative = "two-sided")
             p_adjusted = min(p_raw * len(pairs), 1.0)
@@ -877,7 +935,7 @@ for j, key in enumerate(keys) :
     else :
         print("  Result is not significant. No post-hoc tests performed.")
 
-# 2) within each group, contrast 1.0 vs 0.5: Wilcoxon signed-rank (same sessions, paired by datafile)
+# 2) within each group, contrast 1.0 vs 0.5: Wilcoxon signed-rank (same sessions, paired by datafile), Bonferroni over the groups
 print("\n--- %s vs %s : within each group (Wilcoxon signed-rank, paired sessions) ---" % tuple(k.replace('_', '') for k in keys))
 for i in range(len(summary_filenames)) :
     common = [f for f in perc_datafiles[i, 0] if f in perc_datafiles[i, 1]]
@@ -886,9 +944,10 @@ for i in range(len(summary_filenames)) :
     if np.all(v0 == v1) :
         print("  %s: identical values in both contrasts, no test" % group_labels[i])
         continue
-    W, p = wilcoxon(v0, v1)
-    print("  %s: N = %i sessions, W = %.1f, p = %.4g [%s]" % (group_labels[i], len(common), W, p,
-                                                             p_to_stars(p)))
+    W, p_raw = wilcoxon(v0, v1)
+    p = min(p_raw * len(summary_filenames), 1.0) # Bonferroni over the groups, as in the OSIs and gOSIs cell
+    print("  %s: N = %i sessions, W = %.1f, p = %.4g (Bonferroni) [%s]" % (group_labels[i], len(common), W, p,
+                                                                          p_to_stars(p)))
     if p < 0.05 :
         comparisons.append(((i, 0), (i, 1), p))
 print("="*70)
@@ -908,12 +967,13 @@ legend_transform = transforms.blended_transform_factory(ax.transData, ax.transAx
 line_transform = legend_transform + transforms.ScaledTranslation(0, -12/72, fig.dpi_scale_trans)
 for i, summary_filename in enumerate(summary_filenames) :
     n_animals = len(set(T['subject'] for T in np.load(summary_filename + '%s.npy' % keys[0], allow_pickle=True)))
-    cell_type = group_labels[i].split('_')[0].replace('-cells', '')
-    genotype = group_labels[i].split('_')[1].replace('cond-', '').replace('-', ' ')
+    # group name as written in the "choose populations" cell, without '_' (e.g. 'SST_GluN1_KO_injection' -> 'SST GluN1 KO injection')
+    surname = working_data_defaults['folder_surname'][working_data_defaults['folder_name'] == folders[i]].values[0]
+    cell_type, name = (surname.split('_', 1) + [''])[:2]
     # thin rectangle rather than a line: a flat line has no height and is cropped by bbox_inches = 'tight'
     ax.add_patch(mpatches.Rectangle((i - 0.45, 0), 0.9, 0.012, color = colors[i][0], lw = 0, clip_on = False,
                                     transform = line_transform))
-    ax.annotate('%i %s\n%s' % (n_animals, cell_type, genotype), (i, 0), xycoords = legend_transform,
+    ax.annotate('%i %s\n%s' % (n_animals, cell_type, name.replace('_', ' ')), (i, 0), xycoords = legend_transform,
                 xytext = (0, -15), textcoords = 'offset points', color = colors[i][0], ha = 'center', va = 'top',
                 fontsize = 9, fontweight = 'bold', family = 'Arial', linespacing = 1.0, annotation_clip = False)
 
@@ -928,7 +988,7 @@ fig.savefig(os.path.expanduser('~/Desktop/Final-Figures-PhD/Responsiveness_bars_
 # same significance as get_responsiveness_to_visual_stim (positive or negative, in % of nROIs_final),
 # or only the positive responses with responses = 'pos'
 
-angle_key = '_angle-90.0' # orientation of the Sensitivities summaries ('_angle-90.0' also exists)
+angle_key = '_angle-0.0' # orientation of the Sensitivities summaries ('_angle-90.0' also exists)
 responses = 'pos+neg' # 'pos+neg' (as the pies) or 'pos'
 quantity = 'dFoF' # 'dFoF' (Sensitivities_<group>) or 'Deconvolved' (Sensitivities_Deconvolved_<group>)
 total_on = 'nROIs_final'
@@ -1004,7 +1064,7 @@ comparisons = [] # significant differences between groups, drawn as stars on the
 
 # 1) between groups, at each contrast: Kruskal-Wallis, then Mann-Whitney U (Bonferroni within the contrast)
 print("\n--- between groups, at each contrast (Kruskal-Wallis + Mann-Whitney U, Bonferroni) ---")
-pairs = list(itertools.combinations(range(len(perc_values)), 2))
+pairs = pairs_to_compare(folders) # see pairs_to_compare
 for c, contrast in enumerate(contrasts) :
     values = [perc[:, c] for perc in perc_values]
     print("\n  contrast %.2f : " % contrast + ", ".join("%s = %.1f +/- %.1f" % (label, np.mean(v), sem(v))

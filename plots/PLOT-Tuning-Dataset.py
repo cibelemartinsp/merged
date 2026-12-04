@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.join(merged_root, 'physion', 'src'))
 sys.path.insert(0, merged_root)
 
 from general_tools.cell_type_color_codes import get_color
+from general_tools.group_comparisons import pairs_to_compare, compare_two # which pairs of groups are compared in the statistics
 
 import physion.utils.plot_tools as pt
 from physion.analysis.protocols.orientation_tuning\
@@ -188,6 +189,10 @@ def load_session_SI(summary_folder, dataset):
         session_si.append(si.mean())
     return np.array(session_si)
 
+def load_session_datafiles(summary_folder, dataset):
+    """ datafile of each session of the Tunings summary (same order as load_session_SI) """
+    return [entry['datafile'] for entry in np.load(os.path.join(summary_folder, f"Tunings_{dataset}.npy"), allow_pickle=True)]
+
 ##SELECTIVITY INDEX
 # Define datasets for the plot (active, non-commented entries)
 datasets = [
@@ -225,29 +230,32 @@ print("="*70)
 
 # Print N values
 print("\nDataset info (sessions):")
-for d, data in zip(dataset_names, session_data):
+for d, data in zip(datasets, session_data):
     print(f"  {d}: N = {len(data)} sessions")
 
-# Run Kruskal-Wallis H-test
-H_sess, p_sess = kruskal(*session_data)
-print(f"\nKruskal-Wallis H-test (Global): H = {H_sess:.4f}, p = {p_sess:.4g}")
+session_files = [load_session_datafiles(summary_folder, d) for d in datasets] # to pair the sessions of a group at two contrasts
 
-# Post-hoc pairwise Mann-Whitney U tests with Bonferroni
+# Kruskal-Wallis first when more than 2 datasets (with 2, the pairwise test is the test)
+p_sess = 0
+if len(datasets) > 2:
+    H_sess, p_sess = kruskal(*session_data)
+    print(f"\nKruskal-Wallis H-test (Global): H = {H_sess:.4f}, p = {p_sess:.4g}")
+
+# pairwise tests (Bonferroni): Mann-Whitney U between groups,
+# Wilcoxon signed-rank on paired sessions for the same group at two contrasts (see compare_two)
 sig_pairs = []
 if p_sess < 0.05:
-    print("\nPost-hoc Pairwise Comparisons (Bonferroni Corrected):")
-    pairs = list(itertools.combinations(range(len(datasets)), 2))
+    print("\nPairwise Comparisons (Bonferroni Corrected):")
+    pairs = pairs_to_compare(datasets) # only the pairs that make sense (e.g. WT vs KO, SST WT vs PV WT), see pairs_to_compare
     num_comparisons = len(pairs)
     
     for i, j in pairs:
-        _, p_raw = mannwhitneyu(session_data[i], session_data[j], alternative="two-sided")
+        p_raw, test = compare_two(session_data[i], session_data[j], datasets[i], datasets[j],
+                                  session_files[i], session_files[j])
         p_adjusted = min(p_raw * num_comparisons, 1.0)
-        
-        name1 = dataset_names[i]
-        name2 = dataset_names[j]
         sig_marker = "*" if p_adjusted < 0.05 else "NS"
         
-        print(f"  {name1} vs {name2}: p = {p_adjusted:.4g} [{sig_marker}]")
+        print(f"  {datasets[i]} vs {datasets[j]}: {test}, p = {p_adjusted:.4g} [{sig_marker}]")
         
         if p_adjusted < 0.05:
             sig_pairs.append((i, j))
@@ -598,26 +606,29 @@ for d, data_dict, name in zip(datasets, all_data.values(), dataset_names):
     print(f"      - Negative: {negative_rois} ({100*negative_rois/responsive_rois:.1f}% of responsive)")
     print(f"    Non-responsive: {total_rois - responsive_rois} ({100*(total_rois - responsive_rois)/total_rois:.1f}%)")
 
-# Run Kruskal-Wallis H-test for multi-group comparison
-H_sess, p_sess = kruskal(*session_data)
-print(f"\nKruskal-Wallis H-test (Global): H = {H_sess:.4f}, p = {p_sess:.4g}")
+session_files = [load_session_datafiles(summary_folder, d) for d in datasets] # to pair the sessions of a group at two contrasts
 
-# Post-hoc pairwise Mann-Whitney U tests with Bonferroni
+# Kruskal-Wallis first when more than 2 datasets (with 2, the pairwise test is the test)
+p_sess = 0
+if len(datasets) > 2:
+    H_sess, p_sess = kruskal(*session_data)
+    print(f"\nKruskal-Wallis H-test (Global): H = {H_sess:.4f}, p = {p_sess:.4g}")
+
+# pairwise tests (Bonferroni): Mann-Whitney U between groups,
+# Wilcoxon signed-rank on paired sessions for the same group at two contrasts (see compare_two)
 sig_pairs = []
 if p_sess < 0.05:
-    print("\nPost-hoc Pairwise Comparisons (Bonferroni Corrected):")
-    pairs = list(itertools.combinations(range(len(datasets)), 2))
+    print("\nPairwise Comparisons (Bonferroni Corrected):")
+    pairs = pairs_to_compare(datasets) # only the pairs that make sense (e.g. WT vs KO, SST WT vs PV WT), see pairs_to_compare
     num_comparisons = len(pairs)
     
     for i, j in pairs:
-        _, p_raw = mannwhitneyu(session_data[i], session_data[j], alternative="two-sided")
+        p_raw, test = compare_two(session_data[i], session_data[j], datasets[i], datasets[j],
+                                  session_files[i], session_files[j])
         p_adjusted = min(p_raw * num_comparisons, 1.0)
-        
-        name1 = dataset_names[i]
-        name2 = dataset_names[j]
         sig_marker = "*" if p_adjusted < 0.05 else "NS"
         
-        print(f"  {name1} vs {name2}: p = {p_adjusted:.4g} [{sig_marker}]")
+        print(f"  {datasets[i]} vs {datasets[j]}: {test}, p = {p_adjusted:.4g} [{sig_marker}]")
         
         if p_adjusted < 0.05:
             sig_pairs.append((i, j))

@@ -23,6 +23,7 @@ from scipy import stats
 
 from general_tools.general_plot_tools import *
 from general_tools.cell_type_color_codes import *
+from general_tools.group_comparisons import pairs_to_compare, is_pair_to_compare # which pairs of groups are compared in the statistics
 
 import physion.utils.plot_tools as pt
 pt.set_style('dark')
@@ -182,15 +183,14 @@ print("\n=== Mann–Whitney U tests (gain) ===")
 names = list(gain_dict.keys())
 sig_pairs = []
 
-for i in range(len(names)):
-    for j in range(i+1, len(names)):
-        d1, d2 = names[i], names[j]
-        U, p = mannwhitneyu(gain_dict[d1], gain_dict[d2], alternative='two-sided')
-        sig_marker = "*" if p < 0.05 else "NS"
-        print(f"{d1}  vs  {d2}:  U={U:.1f},  p={p:.5f} [{sig_marker}]")
-        
-        if p < 0.05:
-            sig_pairs.append((i, j))
+for i, j in pairs_to_compare(names): # only the pairs that make sense (e.g. WT vs KO, SST WT vs PV WT), see pairs_to_compare
+    d1, d2 = names[i], names[j]
+    U, p = mannwhitneyu(gain_dict[d1], gain_dict[d2], alternative='two-sided')
+    sig_marker = "*" if p < 0.05 else "NS"
+    print(f"{d1}  vs  {d2}:  U={U:.1f},  p={p:.5f} [{sig_marker}]")
+    
+    if p < 0.05:
+        sig_pairs.append((i, j))
 
 # ====================================================
 # ADD SIGNIFICANCE BARS TO GAIN PLOT
@@ -947,7 +947,7 @@ for ax, p in zip(AX, PARAMS):
     if len(groups_ok) > 2:
         print(f"\n{p}: Kruskal-Wallis p = {kruskal(*groups_ok).pvalue:.4f}")
     for ((i1, n1), g1), ((i2, n2), g2) in itertools.combinations(zip(enumerate(names), groups), 2):
-        if len(g1) > 1 and len(g2) > 1:
+        if len(g1) > 1 and len(g2) > 1 and is_pair_to_compare(n1, n2):
             pval = mannwhitneyu(g1, g2).pvalue
             print(f"   {p}: {n1.split('_')[-3]} vs {n2.split('_')[-3]}  "
                   f"Mann-Whitney p = {pval:.4f}  {stars(pval)}")
@@ -1053,7 +1053,8 @@ print(f"\n=== Pairwise differences (B - A), bootstrap {CI}% CI and p ===")
 BOOT_PAIRS = {p: [] for p in BOOT_PARAMS}
 for p in BOOT_PARAMS:
     print(f"\n{p}")
-    for (i1, n1), (i2, n2) in itertools.combinations(enumerate(names), 2):
+    for i1, i2 in pairs_to_compare(names):
+        n1, n2 = names[i1], names[i2]
         diff = NR_RESULTS[n2]['boot'][p] - NR_RESULTS[n1]['boot'][p]
         pval = min(1., 2 * min(np.mean(diff <= 0), np.mean(diff >= 0)))
         print(f"   {n2.split('_')[-3]:8s} - {n1.split('_')[-3]:8s}  "
@@ -1259,7 +1260,8 @@ if ROI_NR_STATS_BY == 'sessions':
     print("   % saturating, C50, n per session: Mann-Whitney U")
 else:
     print("   % saturating: Fisher exact test ; C50, n: Mann-Whitney U")
-for n1, n2 in itertools.combinations(roi_names, 2):
+for i1, i2 in pairs_to_compare(roi_names): # only the pairs that make sense, see pairs_to_compare
+    n1, n2 = roi_names[i1], roi_names[i2]
     a, b = ROI_NR[n1], ROI_NR[n2]
     if ROI_NR_STATS_BY == 'sessions':
         a, b = a['per_session'], b['per_session']
@@ -1437,7 +1439,7 @@ for i, name in enumerate(roi_names):
     ax.errorbar(i, center, yerr=err, fmt='none', ecolor='k', capsize=0)
     dots = dict(s=3, alpha=0.4) if ROI_NR_STATS_BY == 'ROIs' else dict(s=10) # many ROIs: small transparent dots
     ax.scatter(i + np.random.uniform(-0.15, 0.15, len(v)), v, color=r['color'], lw=0, zorder=3, **dots)
-pairs = [(i1, i2) for i1, i2 in itertools.combinations(range(len(roi_names)), 2)
+pairs = [(i1, i2) for i1, i2 in pairs_to_compare(roi_names)
          if len(C50_values[i1]) > 1 and len(C50_values[i2]) > 1]
 y_top, n_drawn = max([np.max(v) for v in C50_values if len(v)] + [0]), 0
 for i1, i2 in pairs:
@@ -1560,7 +1562,7 @@ def plot_saturating_fraction(ax, saturating, labels) :
             ax.text(i, 100 * sat.mean() + 2, '%i/%i' % (sat.sum(), len(sat)), ha = 'center', va = 'bottom',
                     fontsize = 9, color = 'black')
     ok = [(k, v) for k, v in enumerate(saturating) if len(v) > 0]
-    pairs = list(itertools.combinations(ok, 2))
+    pairs = [(a, b) for a, b in itertools.combinations(ok, 2) if is_pair_to_compare(folders[a[0]], folders[b[0]])]
     y_top = max([100 * v.mean() for _, v in ok] + [0]) + 12
     n_drawn = 0
     for (i1, v1), (i2, v2) in pairs :
@@ -1589,7 +1591,7 @@ def plot_session_values(ax, values, labels, ylabel, dot_size = 12, dot_alpha = 1
     ok = [(k, v) for k, v in enumerate(values) if len(v) > 1]
     if len(ok) > 2 :
         print('  %s : Kruskal-Wallis p = %.4f' % (ylabel, kruskal(*[v for _, v in ok]).pvalue))
-    pairs = list(itertools.combinations(ok, 2))
+    pairs = [(a, b) for a, b in itertools.combinations(ok, 2) if is_pair_to_compare(folders[a[0]], folders[b[0]])]
     y_top = max([np.max(v) for _, v in ok] + [0])
     n_drawn = 0
     for (i1, v1), (i2, v2) in pairs :

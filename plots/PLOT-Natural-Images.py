@@ -26,6 +26,7 @@ import matplotlib.pyplot as plt
 from scipy.stats import sem, mannwhitneyu, kruskal, wilcoxon, pearsonr
 
 from general_tools.cell_type_color_codes import get_color
+from general_tools.group_comparisons import is_pair_to_compare # which pairs of groups are compared in the statistics
 
 import physion.utils.plot_tools as pt
 pt.set_style()
@@ -166,7 +167,7 @@ def compare_groups(values, label, ax=None, x_offset=0):
         print('   Kruskal-Wallis p = %.4f' % kruskal(*groups).pvalue)
     pairs = []
     for (i1, n1), (i2, n2) in itertools.combinations(enumerate(names), 2):
-        if len(values[n1]) > 1 and len(values[n2]) > 1:
+        if len(values[n1]) > 1 and len(values[n2]) > 1 and is_pair_to_compare(n1, n2):
             p = mannwhitneyu(values[n1], values[n2]).pvalue
             print('   %s vs %s: Mann-Whitney p = %.4f%s' % (short(n1), short(n2), p,
                                                          '  ' + stars(p) if p < 0.05 else ''))

@@ -15,6 +15,7 @@ import numpy as np
 from scipy import stats
 
 from general_tools.cell_type_color_codes import get_color
+from general_tools.group_comparisons import pairs_to_compare, compare_two, is_paired # which pairs of groups are compared in the statistics
 
 import physion.utils.plot_tools as pt
 pt.set_style('dark')
@@ -67,6 +68,8 @@ def compute_multi_group_stats_and_plot(
     all_late_values = []
     all_delay_values = []
     all_Ns = [] # (label, N animals, N sessions, n cells used, n cells total, color) of each group
+    kept = [] # index in keys of each group with values (groups without summary are skipped)
+    all_sessions = [] # session ids of each kept group, to pair the sessions of a group at two contrasts
 
     # ====================================================
     # DATA PROCESSING & METRIC EXTRACTION
@@ -94,7 +97,10 @@ def compute_multi_group_stats_and_plot(
             assert [T['nROIs_final'] for T in tunings] == [R['nROIs_final'] for R in Responses], \
                 f"sessions of {key} and its Tunings summary do not match"
 
-        t = Responses[0]['t']
+        # time window common to all sessions (e.g. Taddy's 2023-02 sessions: -1.5 to 3.5 s, the others: -2 to 4 s)
+        t_start, t_end = max(R['t'][0] for R in Responses), min(R['t'][-1] for R in Responses)
+        t_masks = [(R['t'] >= t_start - 1e-6) & (R['t'] <= t_end + 1e-6) for R in Responses]
+        t = Responses[0]['t'][t_masks[0]]
 
         # Gather significant ROIs per response
         Deconvolved_list = []
@@ -104,6 +110,7 @@ def compute_multi_group_stats_and_plot(
             else:
                 sig = R.get('significant', np.ones(R["Deconvolved"].shape[0], dtype=bool))
             d = R["Deconvolved"][sig] if sig.sum() > 0 else R["Deconvolved"]
+            d = d[:, t_masks[s]]
             Deconvolved_list.append(d)
         all_Ns.append((group_labels[i],
                        len(set(R['subject'] for R in Responses)),
@@ -113,6 +120,12 @@ def compute_multi_group_stats_and_plot(
                        colors[i]))
         
         Deconvolved_sessions = [np.mean(d, axis=0) for d in Deconvolved_list if len(d) > 0]
+        # session ids: the datafile (from the Tunings summary), else animal + rank of the session for that animal
+        # (the Deconvolved_ summaries do not keep the datafile; their sessions are in the same order at all contrasts)
+        subjects = [R['subject'] for R in Responses]
+        session_ids = [tunings[s]['datafile'] if tunings is not None else '%s#%i' % (subjects[s], subjects[:s].count(subjects[s]))
+                       for s in range(len(Responses))]
+        all_sessions.append([sid for sid, d in zip(session_ids, Deconvolved_list) if len(d) > 0])
         Deconvolved_mat = np.vstack(Deconvolved_sessions)
 
         # Baseline subtraction & peak normalization per session trace
@@ -131,6 +144,7 @@ def compute_multi_group_stats_and_plot(
         l_mask = (t > late_window[0]) & (t < late_window[1])
         late_vals = np.array([np.mean(d[l_mask]) for d in processed_traces])
         all_late_values.append(late_vals)
+        kept.append(i)
 
         # 2. Delay to Peak per session/ROI
         d_mask = (t > delay_window[0]) & (t < delay_window[1])
@@ -156,7 +170,7 @@ def compute_multi_group_stats_and_plot(
         pt.plot(t[z_mask], mean_trace[z_mask], sy=sem_trace[z_mask], color=colors[i], ax=ax_zoom, ms=2)
 
     # ====================================================
-    # MULTI-GROUP STATISTICAL TESTING (Kruskal-Wallis & Pairwise Mann-Whitney)
+    # MULTI-GROUP STATISTICAL TESTING (Kruskal-Wallis & pairwise Mann-Whitney, paired Wilcoxon between contrasts)
     # ====================================================
     print("\n" + "="*50)
     print("DETAILED MULTI-GROUP STATISTICAL RESULTS")
@@ -171,39 +185,57 @@ def compute_multi_group_stats_and_plot(
     # Late Window Stats
     if len(all_late_values) > 1:
         print(f"\n--- Late-Window Response ({late_window[0]}s - {late_window[1]}s) ---")
-        for idx, lbl in enumerate(group_labels[:len(all_late_values)]):
+        for idx, lbl in enumerate([group_labels[k] for k in kept]):
             print(f"  {lbl} Mean ± SEM: {np.mean(all_late_values[idx]):.3f} ± {stats.sem(all_late_values[idx]):.3f}")
         
-        h_stat_l, p_val_l = stats.kruskal(*all_late_values)
-        print(f"  Kruskal-Wallis H: {h_stat_l:.2f}, p-value: {p_val_l:.5f}")
+        if len(all_late_values) == 2 and is_paired(keys[kept[0]], keys[kept[1]]):
+            # same group at two contrasts: paired sessions
+            p_val_l, test = compare_two(all_late_values[0], all_late_values[1], keys[kept[0]], keys[kept[1]],
+                                          all_sessions[0], all_sessions[1])
+            print(f"  {test}: p-value: {p_val_l:.5f}")
+        else:
+            h_stat_l, p_val_l = stats.kruskal(*all_late_values)
+            print(f"  Kruskal-Wallis H: {h_stat_l:.2f}, p-value: {p_val_l:.5f}")
         
         # Pairwise comparisons (Mann-Whitney U with Bonferroni correction) if more than 2 groups
         if len(all_late_values) > 2:
-            print("  Pairwise Mann-Whitney U tests (Bonferroni corrected):")
-            n_comparisons = len(all_late_values) * (len(all_late_values) - 1) / 2
-            for i in range(len(all_late_values)):
-                for j in range(i + 1, len(all_late_values)):
-                    _, p_pair = stats.mannwhitneyu(all_late_values[i], all_late_values[j], alternative='two-sided')
-                    p_corr = min(p_pair * n_comparisons, 1.0)
-                    print(f"    {group_labels[i]} vs {group_labels[j]}: p = {p_corr:.5f} (raw p = {p_pair:.5f})")
+            print("  Pairwise tests (Bonferroni corrected):")
+            # only the pairs that make sense (e.g. WT vs KO, SST WT vs PV WT, never SST KO vs PV KO), see pairs_to_compare
+            pairs = pairs_to_compare([keys[k] for k in kept])
+            n_comparisons = len(pairs)
+            for i, j in pairs:
+                # Mann-Whitney U between groups, Wilcoxon on paired sessions for a group at two contrasts
+                p_pair, test = compare_two(all_late_values[i], all_late_values[j], keys[kept[i]], keys[kept[j]],
+                                           all_sessions[i], all_sessions[j])
+                p_corr = min(p_pair * n_comparisons, 1.0)
+                print(f"    {group_labels[kept[i]]} vs {group_labels[kept[j]]}: {test}, p = {p_corr:.5f} (raw p = {p_pair:.5f})")
 
     # Delay to Peak Stats
     if len(all_delay_values) > 1:
         print(f"\n--- Delay to Peak Response ({delay_window[0]}s - {delay_window[1]}s) ---")
-        for idx, lbl in enumerate(group_labels[:len(all_delay_values)]):
+        for idx, lbl in enumerate([group_labels[k] for k in kept]):
             print(f"  {lbl} Mean ± SEM: {np.mean(all_delay_values[idx]):.3f} ± {stats.sem(all_delay_values[idx]):.3f}")
         
-        h_stat_d, p_val_d = stats.kruskal(*all_delay_values)
-        print(f"  Kruskal-Wallis H: {h_stat_d:.2f}, p-value: {p_val_d:.5f}")
+        if len(all_delay_values) == 2 and is_paired(keys[kept[0]], keys[kept[1]]):
+            # same group at two contrasts: paired sessions
+            p_val_d, test = compare_two(all_delay_values[0], all_delay_values[1], keys[kept[0]], keys[kept[1]],
+                                          all_sessions[0], all_sessions[1])
+            print(f"  {test}: p-value: {p_val_d:.5f}")
+        else:
+            h_stat_d, p_val_d = stats.kruskal(*all_delay_values)
+            print(f"  Kruskal-Wallis H: {h_stat_d:.2f}, p-value: {p_val_d:.5f}")
         
         if len(all_delay_values) > 2:
-            print("  Pairwise Mann-Whitney U tests (Bonferroni corrected):")
-            n_comparisons = len(all_delay_values) * (len(all_delay_values) - 1) / 2
-            for i in range(len(all_delay_values)):
-                for j in range(i + 1, len(all_delay_values)):
-                    _, p_pair = stats.mannwhitneyu(all_delay_values[i], all_delay_values[j], alternative='two-sided')
-                    p_corr = min(p_pair * n_comparisons, 1.0)
-                    print(f"    {group_labels[i]} vs {group_labels[j]}: p = {p_corr:.5f} (raw p = {p_pair:.5f})")
+            print("  Pairwise tests (Bonferroni corrected):")
+            # only the pairs that make sense (e.g. WT vs KO, SST WT vs PV WT, never SST KO vs PV KO), see pairs_to_compare
+            pairs = pairs_to_compare([keys[k] for k in kept])
+            n_comparisons = len(pairs)
+            for i, j in pairs:
+                # Mann-Whitney U between groups, Wilcoxon on paired sessions for a group at two contrasts
+                p_pair, test = compare_two(all_delay_values[i], all_delay_values[j], keys[kept[i]], keys[kept[j]],
+                                           all_sessions[i], all_sessions[j])
+                p_corr = min(p_pair * n_comparisons, 1.0)
+                print(f"    {group_labels[kept[i]]} vs {group_labels[kept[j]]}: {test}, p = {p_corr:.5f} (raw p = {p_pair:.5f})")
             
     print("="*50 + "\n")
 
@@ -280,7 +312,7 @@ def compute_multi_group_stats_and_plot(
     return fig, (ax_main, ax_zoom)
 
 # ====================================================
-# EXECUTAR O SCRIPT COM OS 3 GRUPOS
+# EXECUTAR O SCRIPT COM OS GRUPOS
 # ====================================================
 DATASETS = [
     #'Deconvolved_SST-cells_WT_P15-P19_V1_contrast-1.0',
@@ -290,15 +322,19 @@ DATASETS = [
     #'Deconvolved_PV-cells_WT_Adult_V1_contrast-1.0',
     #'Deconvolved_PYR-SynGCaMP_WT_Adult_V1_contrast-1.0'
     # Deconvolved_dFoF_Tunings_ names: traces of Deconvolved_<group>, ROIs significant in the Tunings summary
-    #'Deconvolved_dFoF_Tunings_SST-cells_WT_Adult_V1_contrast-1.0',
-    #'Deconvolved_dFoF_Tunings_SST-cells_cond-GluN1-KO_Adult_V1_contrast-1.0',
-    'Deconvolved_dFoF_Tunings_PV-cells_WT_Adult_V1_contrast-1.0',
-    'Deconvolved_dFoF_Tunings_PV-cells_cond-GluN1-KO_Adult_V1_contrast-1.0',
+    'Deconvolved_dFoF_Tunings_SST-cells_WT_Adult_V1_contrast-1.0',
+    'Deconvolved_dFoF_Tunings_SST-cells_cond-GluN1-KO_Adult_V1_contrast-1.0',
+    'Deconvolved_dFoF_Tunings_SST-cells_cond-GluN1-KO_Adult_injectionV1_contrast-1.0',
+    'Deconvolved_dFoF_Tunings_SST-cells_cond-GluN1-KO_Adult_V1_Taddy_contrast-1.0',
+    #'Deconvolved_dFoF_Tunings_PV-cells_WT_Adult_V1_contrast-1.0',
+    #'Deconvolved_dFoF_Tunings_PV-cells_cond-GluN1-KO_Adult_V1_contrast-1.0',
     #'Deconvolved_dFoF_Tunings_PYR-SynGCaMP_WT_Adult_V1_contrast-1.0',
 ]
-LABELS = ['SST-WT', 'PV-WT', 'PYR-WT'] # one label per dataset, in the same order
+LABELS = ['SST WT', 'SST GluN1 KO', 'SST GluN1 KO injection', 'SST GluN1 KO Taddy'] # one label per dataset, in the same order
+#LABELS = ['PV WT', 'PV GluN1 KO']
 LABELS = LABELS[:len(DATASETS)]
-COLORS = get_color(DATASETS)
+#COLORS = get_color(DATASETS) # group colors of cell_type_color_codes
+COLORS = [plt.cm.tab10(i) for i in range(len(DATASETS))] # distinct colors, in this notebook only
 summary_folder = os.path.expanduser("~/CURATED/Cibele/summary")
 
 fig, axes = compute_multi_group_stats_and_plot(
@@ -309,7 +345,7 @@ fig, axes = compute_multi_group_stats_and_plot(
     zoom_window=(0, 0.3),
     late_window=(0.8, 2.0),
     norm="min-max",
-    savepath=os.path.expanduser("~/Desktop/Final-Figures-PhD/Neuron_style_panel_D_3groups.svg")
+    savepath=os.path.expanduser("~/Desktop/Final-Figures-PhD/Temporal_dynamics_%s.svg" % '_'.join(l.replace(' ', '-') for l in LABELS))
 )
 
 
