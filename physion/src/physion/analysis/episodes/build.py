@@ -151,7 +151,17 @@ class EpisodeData:
         # find the parameter(s) varied within that specific protocol
         self.varied_parameters, self.fixed_parameters =  {}, {}
 
+        # keep only per-episode stimulus parameters, i.e. arrays of shape (n_episodes, 1)
+        # (newer recordings also store frame-level 1D series such as
+        #  'Visual-Stim-Flags', 'Visual-Stim-Frames', 'Visual-Stim-Square')
+        n_episodes = len(self.protocol_cond_in_full_data)
+        episode_keys = []
         for key in full_data.nwbfile.stimulus.keys():
+            data = full_data.nwbfile.stimulus[key].data
+            if (getattr(data, 'ndim', 0)==2) and (data.shape[0]==n_episodes):
+                episode_keys.append(key)
+
+        for key in episode_keys:
             if key not in ['frame_run_type', 'index', 'protocol_id',
                            'time_duration', 'time_start',
                            'time_start_realigned', 'time_stop',
@@ -267,7 +277,7 @@ class EpisodeData:
                 # only succesful episodes in all modalities
                 for quantity, response in zip(QUANTITIES, RESPS):
                     getattr(self, quantity).append(response)
-                for key in full_data.nwbfile.stimulus.keys():
+                for key in episode_keys:
                     try:
                         getattr(self, key).append(full_data.nwbfile.stimulus[key].data[iEp,0])
                     except (IndexError, ValueError, TypeError) as be:

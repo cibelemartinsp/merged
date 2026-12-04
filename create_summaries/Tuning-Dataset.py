@@ -124,7 +124,8 @@ def process_file(filename, i, c, quantity, filtering_cond_name):
             print()
             print(filename)
             print('nROIs=%i' % data.nROIs, ', protocols=%s' % data.protocols) 
-            print(Episodes.varied_parameters)
+            if 'Episodes' in locals():
+                print(Episodes.varied_parameters)
             print('      [X] --> discarded, problem in datafile, CHECK [!!]')
             print('                        [-------------------------------]')
 
@@ -167,8 +168,9 @@ if __name__=='__main__':
 
         #   FILTER:
         # ----------
-        # 1) protocol type: orientation tuning
-        cond = np.array([np.sum(['ff-gratings-8orientation-2contrasts-15repeats' in p for p in protocols])\
+        # 1) protocol type: orientation tuning, 15 repeats (or 10 repeats, e.g. Taddy's 2023-02 sessions)
+        cond = np.array([np.sum([('ff-gratings-8orientation-2contrasts-15repeats' in p) or\
+                                 ('ff-gratings-8orientation-2contrasts-10repeats' in p) for p in protocols])\
                         for protocols in DATASET['protocols']], dtype=bool)
         # 2) age condition (not None only if young)
         if (datasets[c]['age_interval'] is not None):
